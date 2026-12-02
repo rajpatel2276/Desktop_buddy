@@ -19,6 +19,19 @@ from bubble import Bubble
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
+
+
+def assets_dir():
+    """Prefer an 'assets' folder next to Buddy.exe, else the bundled one."""
+    if getattr(sys, "frozen", False):
+        side = Path(sys.executable).parent / "assets"
+        if (side / "spritesheet.png").exists():
+            return side
+    return ROOT / "assets"
+
+
+ASSETS = assets_dir()
+
 SCALE = 1
 FEET = 4       # empty rows under her shoes in each frame
 SPEED = 3      # pixels per walking step
@@ -34,8 +47,8 @@ class Pet(QLabel):
         self.setWindowFlags(Qt.FramelessWindowHint
                             | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.anim = Animator(ROOT / "assets/spritesheet.png",
-                             ROOT / "assets/spritesheet.json", SCALE)
+        self.anim = Animator(ASSETS / "spritesheet.png",
+                             ASSETS / "spritesheet.json", SCALE)
         self.anim.frame_changed.connect(self.setPixmap)
         self.resize(self.anim.fw * SCALE, self.anim.fh * SCALE)
 
@@ -249,13 +262,14 @@ def main():
     lock = QLockFile(QDir.temp().filePath("desktoppet.lock"))
     if not lock.tryLock(100):
         return  
-    if not ((ROOT / "assets/spritesheet.png").exists()
-            and (ROOT / "assets/spritesheet.json").exists()):
+    if not ((ASSETS / "spritesheet.png").exists()
+            and (ASSETS / "spritesheet.json").exists()):
         QMessageBox.critical(
             None, "Buddy",
-            "Sprite sheet not found.\n\nAdd assets/spritesheet.png and "
-            "assets/spritesheet.json (see README.md).")
-        return                                 # already running
+            "Sprite sheet not found.\n\nPut spritesheet.png and "
+            "spritesheet.json in the 'assets' folder next to Buddy.exe "
+            "(see README.md).")
+        return                              # already running
     system.low_priority()
     cfg = settings.load()
     pet = Pet(cfg)
