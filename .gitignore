@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+
+# Personal sprite sheet: NOT published
+assets/spritesheet.png
+assets/spritesheet.json

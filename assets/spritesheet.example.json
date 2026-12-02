@@ -1,0 +1,14 @@
+{
+  "frame_size": [128, 216],
+  "animations": {
+    "idle_front": {"row": 0, "frames": 4, "fps": 3, "loop": true},
+    "walk_right": {"row": 1, "frames": 6, "fps": 8, "loop": true},
+    "walk_left":  {"row": 2, "frames": 6, "fps": 8, "loop": true},
+    "happy_hop":  {"row": 3, "frames": 6, "fps": 8, "loop": false},
+    "surprised":  {"row": 4, "frames": 4, "fps": 6, "loop": false},
+    "sleep":      {"row": 5, "frames": 3, "fps": 2, "loop": true},
+    "dragged":    {"row": 6, "frames": 3, "fps": 6, "loop": true},
+    "wave":       {"row": 7, "frames": 6, "fps": 8, "loop": false},
+    "spin":       {"row": 8, "frames": 7, "fps": 8, "loop": false}
+  }
+}

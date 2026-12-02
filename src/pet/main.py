@@ -1,0 +1,300 @@
+import math
+import signal
+import sys
+import time
+from datetime import date
+from pathlib import Path
+
+from PySide6.QtCore import QDir, QLockFile, Qt, QTimer
+from PySide6.QtGui import QCursor, QGuiApplication, QIcon
+from PySide6.QtWidgets import (QApplication, QLabel, QMenu, QMessageBox,
+                               QSystemTrayIcon)
+
+import settings
+import system
+from animator import Animator
+from brain import Brain
+from bubble import Bubble
+
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
+SCALE = 1
+FEET = 4       # empty rows under her shoes in each frame
+SPEED = 3      # pixels per walking step
+MARGIN = 15    # how far her transparent area may pass the screen edge
+HEAD_Y = 56    # frame row where her hair starts
+
+
+class Pet(QLabel):
+    def __init__(self, cfg):
+        super().__init__()
+        self.cfg = cfg
+        self.bubble = Bubble()
+        self.setWindowFlags(Qt.FramelessWindowHint
+                            | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.anim = Animator(ROOT / "assets/spritesheet.png",
+                             ROOT / "assets/spritesheet.json", SCALE)
+        self.anim.frame_changed.connect(self.setPixmap)
+        self.resize(self.anim.fw * SCALE, self.anim.fh * SCALE)
+
+        self.brain = Brain(cfg, sleep_after=90)
+        self.brain.days = (date.today()
+                           - date.fromisoformat(cfg["first_seen"])).days + 1
+        self.brain.play.connect(self.anim.play)
+        self.brain.walk.connect(self.start_walk)
+        self.brain.say.connect(self.speak)
+        self.anim.finished.connect(self.brain.on_finished)
+
+        self._walk_timer = QTimer(self)
+        self._walk_timer.timeout.connect(self._walk_step)
+        self._fall_timer = QTimer(self)
+        self._fall_timer.timeout.connect(self._fall_step)
+        self._dir, self._left = 0, 0
+        self._vy, self._moved = 0.0, False
+        self._press = self._drag = None
+        self._follow_until = 0.0
+        self._cpos, self._ctime = QCursor.pos(), time.monotonic()
+        self._sense_timer = QTimer(self)
+        self._sense_timer.timeout.connect(self._sense)
+        self._sense_timer.start(100)
+
+        self.snap_to_ground()
+        self.brain.start()
+
+    # ---- placement
+    def _avail(self):
+        return (self.screen()
+                or QGuiApplication.primaryScreen()).availableGeometry()
+
+    def ground_y(self):
+        a = self._avail()
+        return a.y() + a.height() - (self.height() - FEET)
+
+    def snap_to_ground(self):
+        self.move(self._avail().center().x() - self.width() // 2,
+                  self.ground_y())
+
+    def icon_pixmap(self):
+        pm = self.anim.frames["idle_front"][0]
+        s = SCALE
+        return pm.copy(24 * s, (HEAD_Y - 4) * s, 80 * s, 80 * s).scaled(
+            32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+
+    def set_visible(self, on):
+        self.brain.state, self.brain.busy = "idle", False
+        if on:
+            self.show()
+            self.snap_to_ground()
+            self.anim.play("idle_front")
+            self.brain.timer.start(1000)
+            self._sense_timer.start(100)
+        else:
+            for t in (self.brain.timer, self._sense_timer, self._walk_timer,
+                      self._fall_timer, self.anim.timer):
+                t.stop()
+            self.bubble.hide()
+            self.hide()
+
+    # ---- speech
+    def moveEvent(self, e):
+        super().moveEvent(e)
+        self.place_bubble()
+
+    def speak(self, text):
+        if self.cfg.get("quiet"):
+            return
+        self.bubble.say(text)
+        self.place_bubble()
+
+    def place_bubble(self):
+        b = self.bubble
+        if not b.isVisible():
+            return
+        top = 0 if self.brain.state == "held" else HEAD_Y * SCALE
+        a = self._avail()
+        x = self.x() + self.width() // 2 - b.width() // 2
+        y = self.y() + top - b.height() - 2
+        b.move(max(a.left(), min(x, a.right() - b.width())), max(a.top(), y))
+
+    # ---- awareness
+    def _sense(self):
+        want = 500 if self.brain.state == "sleep" else 100
+        if self._sense_timer.interval() != want:
+            self._sense_timer.setInterval(want)
+        now, pos = time.monotonic(), QCursor.pos()
+        dt = max(now - self._ctime, 0.001)
+        speed = math.hypot(pos.x() - self._cpos.x(),
+                           pos.y() - self._cpos.y()) / dt
+        self._cpos, self._ctime = pos, now
+        dx = pos.x() - (self.x() + self.width() // 2)
+        dy = pos.y() - (self.y() + self.height() - 75 * SCALE)
+        self.brain.sense(dx, math.hypot(dx, dy), speed)
+        if self._follow_until:
+            if now >= self._follow_until:
+                self._follow_until = 0.0
+                self.speak("That was fun!")
+            else:
+                self.brain.follow(dx)
+
+    # ---- actions
+    def start_follow(self):
+        self._follow_until = time.monotonic() + 60
+        self.speak("Okay, I'll follow you!")
+
+    def focus(self, minutes):
+        self.stop_walk()
+        self.brain.start_focus(minutes)
+
+    def sleep_now(self):
+        self.stop_walk()
+        self.brain.sleep_now()
+
+    # ---- walking
+    def start_walk(self, direction, distance):
+        self._dir, self._left = direction, distance
+        self.anim.play("walk_right" if direction > 0 else "walk_left")
+        self._walk_timer.start(30)
+
+    def stop_walk(self):
+        self._walk_timer.stop()
+
+    def _walk_step(self):
+        a = self._avail()
+        x = self.x() + self._dir * SPEED
+        if (x < a.left() - MARGIN or self._left <= 0
+                or x + self.width() > a.right() + 1 + MARGIN):
+            self._walk_timer.stop()
+            self.brain.on_walk_done()
+            return
+        self.move(x, self.y())
+        self._left -= SPEED
+
+    # ---- falling
+    def start_fall(self):
+        gy = self.ground_y()
+        dist = gy - self.y()
+        self.brain.released(dist)
+        if dist <= 4:
+            self.move(self.x(), gy)
+            self.brain.landed()
+            return
+        self._vy = 0.0
+        self._fall_timer.start(16)
+
+    def _fall_step(self):
+        self._vy += 1.6
+        y = self.y() + int(self._vy)
+        gy = self.ground_y()
+        if y >= gy:
+            self._fall_timer.stop()
+            self.move(self.x(), gy)
+            self.brain.landed()
+        else:
+            self.move(self.x(), y)
+
+    # ---- mouse
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._fall_timer.stop()
+            self.stop_walk()
+            self.brain.interrupt()
+            self._press = e.globalPosition().toPoint()
+            self._drag = self._press - self.frameGeometry().topLeft()
+            self._moved = False
+
+    def mouseMoveEvent(self, e):
+        if self._drag is None:
+            return
+        pos = e.globalPosition().toPoint()
+        if not self._moved and (pos - self._press).manhattanLength() > 6:
+            self._moved = True
+            self.brain.grabbed()
+        if self._moved:
+            self.move(pos - self._drag)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.LeftButton or self._drag is None:
+            return
+        self._drag = None
+        if self._moved:
+            self._moved = False
+            self.start_fall()
+        elif self.y() < self.ground_y() - 4:
+            self.start_fall()
+        else:
+            self.brain.click()
+
+    def contextMenuEvent(self, e):
+        b = self.brain
+        m = QMenu(self)
+        m.addAction(f"Energy {b.energy:.0f} | Fun {b.happy:.0f} | "
+                    f"Day {b.days} | Pets {self.cfg['pets']}").setEnabled(False)
+        m.addAction("Follow my cursor (60 s)", self.start_follow)
+        m.addAction("Focus 25 min", lambda: self.focus(25))
+        m.addAction("Sleep now", self.sleep_now)
+        m.addAction("Walk now", lambda: (self.stop_walk(), b._start_walk()))
+        m.addSeparator()
+        m.addAction("Hide (use tray icon to bring back)",
+                    lambda: self.set_visible(False))
+        m.addAction("Quit", QApplication.quit)
+        m.exec(e.globalPos())
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("Buddy")
+    app.setQuitOnLastWindowClosed(False)
+    lock = QLockFile(QDir.temp().filePath("desktoppet.lock"))
+    if not lock.tryLock(100):
+        return  
+    if not ((ROOT / "assets/spritesheet.png").exists()
+            and (ROOT / "assets/spritesheet.json").exists()):
+        QMessageBox.critical(
+            None, "Buddy",
+            "Sprite sheet not found.\n\nAdd assets/spritesheet.png and "
+            "assets/spritesheet.json (see README.md).")
+        return                                 # already running
+    system.low_priority()
+    cfg = settings.load()
+    pet = Pet(cfg)
+    pet.show()
+
+    tray = QSystemTrayIcon(QIcon(pet.icon_pixmap()), app)
+    menu = QMenu()
+    toggle = menu.addAction("Hide her")
+
+    def flip():
+        pet.set_visible(not pet.isVisible())
+
+    toggle.triggered.connect(lambda: flip())
+    menu.aboutToShow.connect(lambda: toggle.setText(
+        "Hide her" if pet.isVisible() else "Show her"))
+    quiet = menu.addAction("Quiet mode (no speech)")
+    quiet.setCheckable(True)
+    quiet.setChecked(bool(cfg["quiet"]))
+    quiet.toggled.connect(lambda v: cfg.update(quiet=v))
+    menu.addAction("Focus 25 min", lambda: pet.focus(25))
+    auto = menu.addAction("Start with Windows")
+    auto.setCheckable(True)
+    auto.setChecked(system.autostart_enabled())
+    auto.toggled.connect(system.set_autostart)
+    menu.addSeparator()
+    menu.addAction("Quit", app.quit)
+    tray.setContextMenu(menu)
+    tray.setToolTip("Buddy")
+    tray.activated.connect(
+        lambda r: flip() if r == QSystemTrayIcon.Trigger else None)
+    tray.show()
+
+    trim = QTimer()
+    trim.timeout.connect(system.trim_memory)
+    trim.start(120_000)
+    QTimer.singleShot(3000, system.trim_memory)
+    app.aboutToQuit.connect(lambda: settings.save(cfg))
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

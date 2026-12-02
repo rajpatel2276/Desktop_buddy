@@ -1,0 +1,24 @@
+import json
+import os
+from datetime import date
+
+PATH = os.path.join(os.environ.get("APPDATA", "."),
+                    "DesktopPet", "settings.json")
+
+def load():
+    cfg = {"quiet": False, "pets": 0,
+           "first_seen": date.today().isoformat()}
+    try:
+        with open(PATH, encoding="utf-8") as f:
+            cfg.update(json.load(f))
+    except Exception:
+        pass
+    return cfg
+
+def save(cfg):
+    try:
+        os.makedirs(os.path.dirname(PATH), exist_ok=True)
+        with open(PATH, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+    except Exception:
+        pass
