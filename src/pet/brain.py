@@ -40,6 +40,7 @@ class Brain(QObject):
         self.t_say = self.t_scare = self.t_hi = -1e9
         self.t_bat = self.t_batsay = -1e9
         self.t_break = self.t_late = now
+        self.t_min, self.t_habit = now, -1e9
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.think)
 
@@ -49,9 +50,12 @@ class Brain(QObject):
         QTimer.singleShot(1500, self._hello)
 
     def _hello(self):
+        gap = time.time() - self.cfg.get("last_run", time.time())
         if self.days in (7, 30, 100, 365):
             self.say.emit(f"Day {self.days} together! <3")
             self.t_say = time.monotonic()
+        elif gap > 18 * 3600:
+            self._say("missed", force=True)
         else:
             self._say("greet_" + part_of_day(), force=True)
 
@@ -60,7 +64,17 @@ class Brain(QObject):
         if not force and (random.random() > p or now - self.t_say < cooldown):
             return
         self.t_say = now
-        self.say.emit(pick(kind))
+        text = pick(kind)
+        name = self.cfg.get("name")
+        if (name and text.endswith("!") and kind in (
+                "greet_morning", "greet_afternoon", "greet_evening",
+                "back", "wake", "missed")):
+            text = f"{text[:-1]}, {name}!"
+        self.say.emit(text)
+
+    def _say_text(self, text):
+        self.t_say = time.monotonic()
+        self.say.emit(text)
 
     def _tick_mood(self):
         if self.state == "sleep":
@@ -77,6 +91,14 @@ class Brain(QObject):
             return
         now = time.monotonic()
         idle = system.idle_seconds()
+        if now - self.t_min >= 60:
+            self.t_min = now
+            self.cfg["last_run"] = time.time()
+            if idle < 60:
+                h = datetime.now().hour
+                self.cfg["hours"][h] += 1
+                self._habit_comment(h)
+        self._check_reminders()
         if self.away and idle < 3:                       # you came back
             self.away, self.state, self.quiet = False, "idle", 0
             self._one_shot("wave")
@@ -103,6 +125,7 @@ class Brain(QObject):
             if now >= self.focus_until:
                 self.focus_until = 0.0
                 self.happy = min(100, self.happy + 20)
+                self.add_bond(5)
                 self._one_shot("happy_hop")
                 self._say("focus_done", force=True)
             return
@@ -113,7 +136,8 @@ class Brain(QObject):
                 self.t_batsay = now
                 self._say("battery", force=True)
                 return
-        limit = 40 if night else self.sleep_after
+        limit = int((40 if night else self.sleep_after)
+                    * (0.6 + 0.9 * self.usual()))
         if self.energy < 20 or self.quiet >= limit:
             self.state, self.slept = "sleep", 0
             self.play.emit("sleep")
@@ -143,8 +167,71 @@ class Brain(QObject):
         elif roll < p_walk + p_play:
             self._one_shot(random.choice(["wave", "spin", "happy_hop"]))
         elif roll < p_walk + p_play + 0.012:
-            self._say("bored" if self.bored > 60
-                      else "idle_" + part_of_day(), cooldown=20)
+            if self.bored > 60:
+                kind = "bored"
+            elif self.bond_level() >= 3 and random.random() < 0.4:
+                kind = "affection"
+            else:
+                kind = "idle_" + part_of_day()
+            self._say(kind, cooldown=20)
+
+
+    def mood(self):
+        if self.energy < 30:
+            return "sleepy"
+        if self.bored > 70:
+            return "bored"
+        if self.happy > 70:
+            return "happy"
+        if self.quiet > 600:
+            return "lonely"
+        return "calm"
+
+    def bond_level(self):
+        b = self.cfg.get("bond", 0)
+        return 1 + sum(b >= t for t in (20, 60, 150, 400))
+
+    def add_bond(self, n=1):
+        before = self.bond_level()
+        self.cfg["bond"] = self.cfg.get("bond", 0) + n
+        after = self.bond_level()
+        if after > before:
+            QTimer.singleShot(1800, lambda: self._say_text(
+                f"We're closer now! Bond level {after} <3"))
+
+    def usual(self, h=None):
+        """0..1: how much you usually use the PC at this hour."""
+        hrs = self.cfg["hours"]
+        if sum(hrs) < 300:
+            return 0.5
+        h = datetime.now().hour if h is None else h
+        return hrs[h] / max(hrs)
+
+    def _habit_comment(self, h):
+        now = time.monotonic()
+        if (self.state != "idle" or self.busy or self.focus_until
+                or sum(self.cfg["hours"]) < 300 or now - self.t_habit < 3600
+                or self.usual(h) >= 0.08):
+            return
+        self.t_habit = now
+        name = self.cfg.get("name")
+        self._say_text("You're up at an unusual time"
+                       + (f", {name}" if name else "") + "...")
+
+    def add_reminder(self, seconds, text):
+        self.cfg["reminders"].append([time.time() + seconds, text])
+
+    def _check_reminders(self):
+        if self.state not in ("idle", "sleep") or self.busy:
+            return
+        now = time.time()
+        for r in self.cfg["reminders"]:
+            if r[0] <= now:
+                self.cfg["reminders"].remove(r)
+                self.state, self.away, self.quiet = "idle", False, 0
+                self._one_shot("wave")
+                self._say_text(f"Reminder: {r[1]}")
+                return
 
     def sense(self, dx, dist, speed):
         self.cdx, self.cdist = dx, dist
@@ -225,6 +312,7 @@ class Brain(QObject):
         now = time.monotonic()
         self.clicks = [t for t in self.clicks if now - t < 3] + [now]
         self.quiet, self.away = 0, False
+        self.add_bond(1)
         if self.state == "sleep":
             self.state = "idle"
             self._one_shot("surprised")

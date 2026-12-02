@@ -69,6 +69,11 @@ Notes:
 - Naps when you are away and welcomes you back
 - Focus timer, low-battery warning, milestones
 - Tray icon (hide, quiet mode, start with Windows), single instance
+- Offline chat: ask for jokes, the time, reminders ("remind me in 20 minutes
+  to stretch"), focus mode, and more
+- Remembers your name, bond level and reminders between runs
+- Learns your daily schedule from active hours and adapts when it naps
+- Rock-paper-scissors with a running score
 
 ## Controls
 
@@ -117,9 +122,10 @@ you plan to share the build.
 
 ## Privacy
 
-Everything runs locally and offline. To notice when you are away, Buddy
-only reads how long it has been since your last mouse or keyboard input,
-never what you type.
+Everything runs locally and offline. To notice when you are away, Buddy only
+reads how long it has been since your last mouse or keyboard input, never
+what you type. To learn your schedule it stores counts of active minutes per
+hour of the day in `%APPDATA%\DesktopPet\settings.json` on your machine.
 
 ## License
 

@@ -6,7 +6,8 @@ PATH = os.path.join(os.environ.get("APPDATA", "."),
                     "DesktopPet", "settings.json")
 
 def load():
-    cfg = {"quiet": False, "pets": 0,
+    cfg = {"quiet": False, "pets": 0, "name": "", "bond": 0,
+           "hours": [0] * 24, "reminders": [], "rps": [0, 0, 0],
            "first_seen": date.today().isoformat()}
     try:
         with open(PATH, encoding="utf-8") as f:

@@ -2,13 +2,15 @@ import math
 import signal
 import sys
 import time
+import random
+import chat
 from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import QDir, QLockFile, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication, QIcon
-from PySide6.QtWidgets import (QApplication, QLabel, QMenu, QMessageBox,
-                               QSystemTrayIcon)
+from PySide6.QtWidgets import (QApplication, QInputDialog, QLabel, QMenu,
+                               QMessageBox, QSystemTrayIcon)
 
 import settings
 import system
@@ -115,12 +117,12 @@ class Pet(QLabel):
         super().moveEvent(e)
         self.place_bubble()
 
-    def speak(self, text):
-        if self.cfg.get("quiet"):
+    def speak(self, text, force=False):
+        if (self.cfg.get("quiet") and not force
+                and not text.startswith("Reminder:")):
             return
         self.bubble.say(text)
         self.place_bubble()
-
     def place_bubble(self):
         b = self.bubble
         if not b.isVisible():
@@ -164,6 +166,61 @@ class Pet(QLabel):
         self.stop_walk()
         self.brain.sleep_now()
 
+    def ask(self, title, label, items=None):
+        dlg = QInputDialog()
+        dlg.setWindowTitle(title)
+        dlg.setLabelText(label)
+        dlg.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        if items:
+            dlg.setComboBoxItems(items)
+        if not dlg.exec():
+            return None
+        return dlg.textValue().strip()
+
+    def react(self, anim, text):
+        self.stop_walk()
+        b = self.brain
+        b.state, b.busy, b.quiet, b.away = "idle", False, 0, False
+        if anim:
+            b._one_shot(anim)
+        else:
+            self.anim.play("idle_front")
+        if text:
+            self.speak(text, force=True)
+
+    def talk(self):
+        text = self.ask("Buddy", "Say something to Buddy:")
+        if not text:
+            return
+        r = chat.respond(text, self.brain)
+        self.brain.add_bond(1)
+        self.react(r.get("anim"), r["say"])
+        do = r.get("do")
+        if do == "follow":
+            self.start_follow()
+        elif do == "focus":
+            self.focus(r["minutes"])
+        elif do == "sleep":
+            QTimer.singleShot(2500, self.sleep_now)
+        elif do == "rps":
+            QTimer.singleShot(400, self.play_rps)
+
+    def play_rps(self):
+        items = ["Rock", "Paper", "Scissors"]
+        mine = self.ask("Rock Paper Scissors", "Your move:", items)
+        if not mine:
+            return
+        hers = random.choice(items)
+        r = (items.index(mine) - items.index(hers)) % 3   # 1 you, 2 me, 0 draw
+        score = self.cfg["rps"]
+        score[{1: 0, 2: 1, 0: 2}[r]] += 1
+        msg, anim = {1: ("You win! Nice one.", "surprised"),
+                     2: ("I win! Hehe.", "happy_hop"),
+                     0: ("A draw! Again?", "wave")}[r]
+        self.brain.add_bond(1)
+        self.react(anim, f"You: {mine} | Me: {hers}. {msg} "
+                         f"(you {score[0]} - me {score[1]})")
+        
     # ---- walking
     def start_walk(self, direction, distance):
         self._dir, self._left = direction, distance
@@ -242,8 +299,10 @@ class Pet(QLabel):
     def contextMenuEvent(self, e):
         b = self.brain
         m = QMenu(self)
-        m.addAction(f"Energy {b.energy:.0f} | Fun {b.happy:.0f} | "
+        m.addAction(f"Mood: {b.mood()} | Bond {b.bond_level()} | "
                     f"Day {b.days} | Pets {self.cfg['pets']}").setEnabled(False)
+        m.addAction("Talk to Buddy...", self.talk)
+        m.addAction("Play rock-paper-scissors", self.play_rps)
         m.addAction("Follow my cursor (60 s)", self.start_follow)
         m.addAction("Focus 25 min", lambda: self.focus(25))
         m.addAction("Sleep now", self.sleep_now)
@@ -290,6 +349,7 @@ def main():
     quiet.setChecked(bool(cfg["quiet"]))
     quiet.toggled.connect(lambda v: cfg.update(quiet=v))
     menu.addAction("Focus 25 min", lambda: pet.focus(25))
+    menu.addAction("Talk to Buddy...", pet.talk)
     auto = menu.addAction("Start with Windows")
     auto.setCheckable(True)
     auto.setChecked(system.autostart_enabled())
