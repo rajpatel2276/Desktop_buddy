@@ -8,6 +8,8 @@ PATH = os.path.join(os.environ.get("APPDATA", "."),
 def load():
     cfg = {"quiet": False, "pets": 0, "name": "", "bond": 0,
            "hours": [0] * 24, "reminders": [], "rps": [0, 0, 0],
+           "memories": [], "ai": True, "smart_chatter": False,
+           "model": "llama3.2:3b",
            "first_seen": date.today().isoformat()}
     try:
         with open(PATH, encoding="utf-8") as f:

@@ -6,9 +6,11 @@ import random
 import chat
 from datetime import date
 from pathlib import Path
+from collections import deque
+import llm
 
 from PySide6.QtCore import QDir, QLockFile, Qt, QTimer
-from PySide6.QtGui import QCursor, QGuiApplication, QIcon
+from PySide6.QtGui import QActionGroup, QCursor, QGuiApplication, QIcon
 from PySide6.QtWidgets import (QApplication, QInputDialog, QLabel, QMenu,
                                QMessageBox, QSystemTrayIcon)
 
@@ -70,6 +72,11 @@ class Pet(QLabel):
         self._vy, self._moved = 0.0, False
         self._press = self._drag = None
         self._follow_until = 0.0
+        self.sig = llm.Signals()
+        self.sig.done.connect(self._llm_done)
+        self.hist = deque(maxlen=8)
+        self._thinking, self._pending, self._last_user = False, {}, ""
+        self._ai_warned = False
         self._cpos, self._ctime = QCursor.pos(), time.monotonic()
         self._sense_timer = QTimer(self)
         self._sense_timer.timeout.connect(self._sense)
@@ -77,6 +84,7 @@ class Pet(QLabel):
 
         self.snap_to_ground()
         self.brain.start()
+        self._schedule_thought()
 
     # ---- placement
     def _avail(self):
@@ -194,6 +202,12 @@ class Pet(QLabel):
             return
         r = chat.respond(text, self.brain)
         self.brain.add_bond(1)
+        if r.get("llm") and self.cfg.get("ai") and not self._thinking:
+            self._think_ai("chat", text, r)
+        else:
+            self._deliver(r)
+
+    def _deliver(self, r):
         self.react(r.get("anim"), r["say"])
         do = r.get("do")
         if do == "follow":
@@ -204,6 +218,61 @@ class Pet(QLabel):
             QTimer.singleShot(2500, self.sleep_now)
         elif do == "rps":
             QTimer.singleShot(400, self.play_rps)
+
+    def _think_ai(self, tag, text, r):
+        self._thinking, self._pending, self._last_user = True, r, text
+        if tag == "chat":
+            self.speak("Hmm, let me think...", force=True)
+        msgs = [{"role": "system",
+                 "content": llm.persona(self.brain, r.get("hint", ""))}]
+        if tag == "chat":
+            msgs += list(self.hist)
+        msgs.append({"role": "user", "content": text})
+        llm.start(tag, self.cfg["model"], msgs, self.sig)
+
+    def _llm_done(self, tag, text, err):
+        self._thinking = False
+        reply, anim = llm.parse(text) if text else ("", None)
+        if tag == "thought":
+            b = self.brain
+            if reply and b.state == "idle" and not b.busy:
+                if anim:
+                    b._one_shot(anim)
+                self.speak(reply)
+            return
+        if not reply:
+            self._ai_error(err)
+            self._deliver(self._pending)
+            return
+        self.hist.append({"role": "user", "content": self._last_user})
+        self.hist.append({"role": "assistant", "content": reply})
+        self.react(anim, reply)
+
+    def _ai_error(self, err):
+        if self._ai_warned:
+            return
+        self._ai_warned = True
+        msg = {"offline": "My AI brain isn't running. Start Ollama to unlock it!",
+               "model": f"I need my model. Run: ollama pull {self.cfg['model']}"
+               }.get(err, "My AI brain hiccuped.")
+        QTimer.singleShot(3000, lambda: self.speak(msg, force=True))
+
+    def _schedule_thought(self):
+        QTimer.singleShot(random.randint(40, 70) * 60_000, self._thought)
+
+    def _thought(self):
+        self._schedule_thought()
+        b = self.brain
+        if (self.cfg.get("ai") and self.cfg.get("smart_chatter")
+                and not self._thinking and self.isVisible()
+                and not self.cfg.get("quiet") and b.state == "idle"
+                and not b.busy and not b.focus_until
+                and system.idle_seconds() < 120):
+            self._think_ai(
+                "thought",
+                "(Say one short, original, playful thing to me right now: an "
+                "observation, a tiny fun fact, a compliment or a gentle nudge "
+                "that fits the moment. Do not ask a question.)", {})
 
     def play_rps(self):
         items = ["Rock", "Paper", "Scissors"]
@@ -350,6 +419,22 @@ def main():
     quiet.toggled.connect(lambda v: cfg.update(quiet=v))
     menu.addAction("Focus 25 min", lambda: pet.focus(25))
     menu.addAction("Talk to Buddy...", pet.talk)
+    ai = menu.addAction("Smart AI chat (needs Ollama)")
+    ai.setCheckable(True)
+    ai.setChecked(bool(cfg["ai"]))
+    ai.toggled.connect(lambda v: cfg.update(ai=v))
+    chatter = menu.addAction("Smart chatter (about hourly)")
+    chatter.setCheckable(True)
+    chatter.setChecked(bool(cfg["smart_chatter"]))
+    chatter.toggled.connect(lambda v: cfg.update(smart_chatter=v))
+    mm = menu.addMenu("AI model")
+    grp = QActionGroup(mm)
+    for mname in ("llama3.2:1b", "llama3.2:3b", "gemma3:4b"):
+        act = mm.addAction(mname)
+        act.setCheckable(True)
+        grp.addAction(act)
+        act.setChecked(cfg["model"] == mname)
+        act.triggered.connect(lambda checked=False, n=mname: cfg.update(model=n))
     auto = menu.addAction("Start with Windows")
     auto.setCheckable(True)
     auto.setChecked(system.autostart_enabled())

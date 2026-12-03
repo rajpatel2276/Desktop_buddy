@@ -75,6 +75,11 @@ Notes:
 - Learns your daily schedule from active hours and adapts when it naps
 - Rock-paper-scissors with a running score
 
+- Optional local AI brain: with [Ollama](https://ollama.com) installed and a
+  small model pulled (`ollama pull llama3.2:3b`), Buddy chats in character,
+  remembers things you tell her, and occasionally says something original.
+  Everything stays on your computer. Without Ollama she uses built-in replies.
+
 ## Controls
 
 - Drag: pick him up. Click: he reacts. Three quick clicks: pat.
@@ -127,6 +132,9 @@ reads how long it has been since your last mouse or keyboard input, never
 what you type. To learn your schedule it stores counts of active minutes per
 hour of the day in `%APPDATA%\DesktopPet\settings.json` on your machine.
 
+Conversations with the AI stay on your computer (Buddy talks only to Ollama
+on localhost). Things you ask her to "remember" are stored in
+`%APPDATA%\DesktopPet\settings.json`; say "forget everything" to clear them.
 ## License
 
 The code is released under the MIT License (see `LICENSE`). Artwork is
