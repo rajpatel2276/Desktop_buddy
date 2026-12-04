@@ -80,6 +80,11 @@ Notes:
   remembers things you tell her, and occasionally says something original.
   Everything stays on your computer. Without Ollama she uses built-in replies.
 
+- Mini theater: acts out stories, poems, haiku, riddles and dances with
+  matching animations, tells dreams after naps, and learns facts you tell her
+- Optional app awareness: comments on broad categories like coding or video
+  (never reads or stores window titles)
+
 ## Controls
 
 - Drag: pick him up. Click: he reacts. Three quick clicks: pat.

@@ -9,6 +9,7 @@ def load():
     cfg = {"quiet": False, "pets": 0, "name": "", "bond": 0,
            "hours": [0] * 24, "reminders": [], "rps": [0, 0, 0],
            "memories": [], "ai": True, "smart_chatter": False,
+           "learn": True, "app_aware": False,
            "model": "llama3.2:3b",
            "first_seen": date.today().isoformat()}
     try:

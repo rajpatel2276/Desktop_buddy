@@ -22,6 +22,7 @@ class Brain(QObject):
     play = Signal(str)
     walk = Signal(int, int)
     say = Signal(str)
+    woke = Signal()
 
     def __init__(self, cfg, sleep_after=90):
         super().__init__()
@@ -41,6 +42,7 @@ class Brain(QObject):
         self.t_bat = self.t_batsay = -1e9
         self.t_break = self.t_late = now
         self.t_min, self.t_habit = now, -1e9
+        self.performing, self.app = False, ""
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.think)
 
@@ -89,6 +91,8 @@ class Brain(QObject):
         self._tick_mood()
         if self.state in ("held", "fall"):
             return
+        if self.performing:
+            return
         now = time.monotonic()
         idle = system.idle_seconds()
         if now - self.t_min >= 60:
@@ -116,8 +120,11 @@ class Brain(QObject):
             if (self.slept >= 30 and self.energy >= 90
                     and not night and not self.away):
                 self.state, self.quiet = "idle", 0
-                self._one_shot("wave")
-                self._say("wake", force=True)
+                if self.slept >= 90 and random.random() < 0.7:
+                    self.woke.emit()          # she tells you her dream
+                else:
+                    self._one_shot("wave")
+                    self._say("wake", force=True)
             return
         if self.busy or self.state == "walk":
             return
@@ -236,7 +243,7 @@ class Brain(QObject):
     def sense(self, dx, dist, speed):
         self.cdx, self.cdist = dx, dist
         if (self.state in ("held", "fall", "sleep", "walk") or self.busy
-                or self.focus_until):
+                or self.focus_until or self.performing):
             self.near = 0.0
             return
         now = time.monotonic()

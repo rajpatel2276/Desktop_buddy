@@ -10,6 +10,9 @@ k32.GetTickCount.restype = wintypes.DWORD
 k32.GetCurrentProcess.restype = wintypes.HANDLE
 k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 psapi.EmptyWorkingSet.argtypes = [wintypes.HANDLE]
+u32.GetForegroundWindow.restype = wintypes.HWND
+u32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+u32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 
 class _LII(ctypes.Structure):
     _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
@@ -74,3 +77,12 @@ def set_autostart(on):
                 winreg.DeleteValue(k, NAME)
     except OSError:
         pass
+
+def active_window_title():
+    hwnd = u32.GetForegroundWindow()
+    if not hwnd:
+        return ""
+    n = u32.GetWindowTextLengthW(hwnd)
+    buf = ctypes.create_unicode_buffer(n + 1)
+    u32.GetWindowTextW(hwnd, buf, n + 1)
+    return buf.value

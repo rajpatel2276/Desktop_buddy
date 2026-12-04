@@ -3,6 +3,7 @@ import signal
 import sys
 import time
 import random
+import context
 import chat
 from datetime import date
 from pathlib import Path
@@ -77,6 +78,12 @@ class Pet(QLabel):
         self.hist = deque(maxlen=8)
         self._thinking, self._pending, self._last_user = False, {}, ""
         self._ai_warned = False
+        self._script, self._kind, self._turns = [], "", 0
+        self._last_cat, self._cat_secs, self._cat_said = "", 0, {}
+        self.brain.woke.connect(self._dream)
+        self._app_timer = QTimer(self)
+        self._app_timer.timeout.connect(self._watch_app)
+        self._app_timer.start(20000)
         self._cpos, self._ctime = QCursor.pos(), time.monotonic()
         self._sense_timer = QTimer(self)
         self._sense_timer.timeout.connect(self._sense)
@@ -218,6 +225,8 @@ class Pet(QLabel):
             QTimer.singleShot(2500, self.sleep_now)
         elif do == "rps":
             QTimer.singleShot(400, self.play_rps)
+        elif do == "create":
+            self._create(r["kind"], r.get("topic", ""))
 
     def _think_ai(self, tag, text, r):
         self._thinking, self._pending, self._last_user = True, r, text
@@ -229,24 +238,6 @@ class Pet(QLabel):
             msgs += list(self.hist)
         msgs.append({"role": "user", "content": text})
         llm.start(tag, self.cfg["model"], msgs, self.sig)
-
-    def _llm_done(self, tag, text, err):
-        self._thinking = False
-        reply, anim = llm.parse(text) if text else ("", None)
-        if tag == "thought":
-            b = self.brain
-            if reply and b.state == "idle" and not b.busy:
-                if anim:
-                    b._one_shot(anim)
-                self.speak(reply)
-            return
-        if not reply:
-            self._ai_error(err)
-            self._deliver(self._pending)
-            return
-        self.hist.append({"role": "user", "content": self._last_user})
-        self.hist.append({"role": "assistant", "content": reply})
-        self.react(anim, reply)
 
     def _ai_error(self, err):
         if self._ai_warned:
@@ -260,19 +251,136 @@ class Pet(QLabel):
     def _schedule_thought(self):
         QTimer.singleShot(random.randint(40, 70) * 60_000, self._thought)
 
+    def _llm_done(self, tag, text, err):
+        if tag != "learn":
+            self._thinking = False
+        if tag == "learn":
+            self._learn_done(text)
+            return
+        if tag == "script":
+            steps = llm.parse_script(text) if text else []
+            if not steps and text:
+                steps = [(None, ln.strip()[:140])
+                         for ln in text.splitlines() if ln.strip()][:6]
+            if not steps:
+                self._ai_error(err)
+                steps = chat.fallback_script(self._kind)
+            self.play_script(steps)
+            return
+        reply, anim = llm.parse(text) if text else ("", None)
+        if tag == "thought":
+            b = self.brain
+            if reply and b.state == "idle" and not b.busy and not b.performing:
+                if anim:
+                    b._one_shot(anim)
+                self.speak(reply)
+            return
+        if not reply:
+            self._ai_error(err)
+            self._deliver(self._pending)
+            return
+        self.hist.append({"role": "user", "content": self._last_user})
+        self.hist.append({"role": "assistant", "content": reply})
+        self.react(anim, reply)
+        self._after_chat()
+
+    STYLES = ("a tiny surprising fun fact", "a haiku about this moment",
+              "a gentle playful tease", "a sincere compliment",
+              "a quirky shower thought", "a fun would-you-rather question",
+              "encouragement for what I'm doing right now")
+
     def _thought(self):
         self._schedule_thought()
         b = self.brain
         if (self.cfg.get("ai") and self.cfg.get("smart_chatter")
                 and not self._thinking and self.isVisible()
                 and not self.cfg.get("quiet") and b.state == "idle"
-                and not b.busy and not b.focus_until
+                and not b.busy and not b.focus_until and not b.performing
                 and system.idle_seconds() < 120):
             self._think_ai(
                 "thought",
-                "(Say one short, original, playful thing to me right now: an "
-                "observation, a tiny fun fact, a compliment or a gentle nudge "
-                "that fits the moment. Do not ask a question.)", {})
+                "(Say one short, original thing to me right now in this "
+                "style: " + random.choice(self.STYLES) + ". Fit the moment. "
+                "Maximum 25 words.)", {})
+
+    # ---- creative performances
+    def _create(self, kind, topic):
+        self._kind = kind
+        if not self.cfg.get("ai") or self._thinking:
+            self.play_script(chat.fallback_script(kind))
+            return
+        self._thinking = True
+        self.speak("Ooh, let me think of something...", force=True)
+        msgs = [{"role": "system",
+                 "content": llm.persona(self.brain, chat_mode=False)},
+                {"role": "user", "content": llm.script_prompt(kind, topic)}]
+        llm.start("script", self.cfg["model"], msgs, self.sig,
+                  max_tokens=220, temp=0.95)
+
+    def play_script(self, steps):
+        self._script = list(steps)
+        self.brain.performing = True
+        self._script_next()
+
+    def _script_next(self):
+        if not self._script:
+            self.brain.performing = False
+            return
+        anim, text = self._script.pop(0)
+        self.react(anim, text)
+        wait = 2200 + 70 * len(text)
+        if self._kind == "riddle" and self._script:
+            wait += 5000                      # time to guess
+        QTimer.singleShot(wait, self._script_next)
+
+    def _dream(self):
+        self._create("dream", "")
+
+    # ---- learning and awareness
+    def _after_chat(self):
+        self._turns += 1
+        if self._turns % 3 or not (self.cfg.get("ai") and self.cfg.get("learn")):
+            return
+        convo = "\n".join(
+            f"{'User' if m['role'] == 'user' else 'Buddy'}: {m['content']}"
+            for m in self.hist)
+        msgs = [{"role": "user", "content":
+                 "Conversation:\n" + convo + "\n\nList up to 2 short facts the "
+                 "USER explicitly stated about themselves (preferences, "
+                 "hobbies, studies, pets, goals). Skip health, money, "
+                 "passwords and private details about other people. One fact "
+                 "per line, no numbering, or reply exactly NONE."}]
+        llm.start("learn", self.cfg["model"], msgs, self.sig,
+                  max_tokens=60, temp=0.2)
+
+    def _learn_done(self, text):
+        mem = self.cfg.setdefault("memories", [])
+        for line in (text or "").splitlines():
+            fact = line.strip(" -*\t")[:100]
+            if (len(fact) < 4 or fact.upper().startswith("NONE")
+                    or fact.lower() in [m.lower() for m in mem]):
+                continue
+            mem.append(fact)
+        del mem[:-30]
+
+    def _watch_app(self):
+        b = self.brain
+        if not self.cfg.get("app_aware") or not self.isVisible():
+            b.app = ""
+            return
+        cat = context.category(system.active_window_title())
+        b.app = cat
+        if cat and cat == self._last_cat:
+            self._cat_secs += 20
+        else:
+            self._last_cat, self._cat_secs = cat, 0
+        now = time.monotonic()
+        if (cat and self._cat_secs >= 60
+                and now - self._cat_said.get(cat, -1e9) > 1500
+                and b.state == "idle" and not b.busy and not b.performing
+                and not b.focus_until and not self.cfg.get("quiet")):
+            self._cat_said[cat] = now
+            self.speak(random.choice(context.COMMENTS[cat]))
 
     def play_rps(self):
         items = ["Rock", "Paper", "Scissors"]
@@ -336,6 +444,8 @@ class Pet(QLabel):
     # ---- mouse
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
+            self._script = []
+            self.brain.performing = False
             self._fall_timer.stop()
             self.stop_walk()
             self.brain.interrupt()
@@ -372,6 +482,15 @@ class Pet(QLabel):
                     f"Day {b.days} | Pets {self.cfg['pets']}").setEnabled(False)
         m.addAction("Talk to Buddy...", self.talk)
         m.addAction("Play rock-paper-scissors", self.play_rps)
+        cm = m.addMenu("Creative corner")
+        for label, kind in (("Tell me a story", "story"),
+                            ("Write a poem", "poem"), ("Haiku", "haiku"),
+                            ("Riddle", "riddle"), ("Dance for me", "dance"),
+                            ("Fun fact", "fact"),
+                            ("Roast me gently", "roast"),
+                            ("Compliment me", "compliment")):
+            cm.addAction(label, lambda checked=False, k=kind:
+                         self._create(k, ""))
         m.addAction("Follow my cursor (60 s)", self.start_follow)
         m.addAction("Focus 25 min", lambda: self.focus(25))
         m.addAction("Sleep now", self.sleep_now)
@@ -428,6 +547,14 @@ def main():
     chatter.setChecked(bool(cfg["smart_chatter"]))
     chatter.toggled.connect(lambda v: cfg.update(smart_chatter=v))
     mm = menu.addMenu("AI model")
+    learn = menu.addAction("Learn about me from chats")
+    learn.setCheckable(True)
+    learn.setChecked(bool(cfg["learn"]))
+    learn.toggled.connect(lambda v: cfg.update(learn=v))
+    appaware = menu.addAction("Notice what kind of app I'm using")
+    appaware.setCheckable(True)
+    appaware.setChecked(bool(cfg["app_aware"]))
+    appaware.toggled.connect(lambda v: cfg.update(app_aware=v))
     grp = QActionGroup(mm)
     for mname in ("llama3.2:1b", "llama3.2:3b", "gemma3:4b"):
         act = mm.addAction(mname)

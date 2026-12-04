@@ -25,12 +25,44 @@ MOOD = {
     "lonely": "I missed you a little. Glad you're here.",
     "calm": "Calm and cozy. How about you?",
 }
-HELP = ("Try: 'remind me in 10 minutes to stretch', 'my name is ...', "
-        "'remember that I like tea', 'tell me a joke', 'focus 25', "
-        "'follow me', 'play a game', 'good night', 'what time is it'. "
-        "Or just chat with me!")
+HELP = ("Try: 'tell me a story about a dragon', 'write a poem', 'dance for "
+        "me', 'give me a riddle', 'remind me in 10 minutes to stretch', "
+        "'my name is ...', 'remember that I like tea', 'focus 25', "
+        "'follow me', 'play a game', 'what time is it'. Or just chat!")
 CRISIS = re.compile(r"\b(kill myself|suicide|suicidal|end my life|want to die"
                     r"|self[- ]?harm|hurt myself)\b")
+CREATIVE = {"story": "story", "poem": "poem", "haiku": "haiku",
+            "riddle": "riddle", "dance": "dance", "perform": "dance",
+            "roast": "roast", "compliment": "compliment",
+            "fun fact": "fact"}
+SCRIPTS = {
+    "story": [("wave", "Once upon a time, a tiny pixel woke up on a big screen."),
+              ("surprised", "It found a whole world of windows to explore!"),
+              ("spin", "It danced across the taskbar every single day."),
+              ("happy_hop", "And it lived happily ever after, with you.")],
+    "poem": [("wave", "Little pixel, small and bright,"),
+             ("spin", "Dancing in the screen's soft light,"),
+             ("happy_hop", "Every click a happy cheer,"),
+             ("wave", "Thanks for keeping me right here.")],
+    "haiku": [("wave", "Soft screen glowing warm"),
+              (None, "A tiny buddy waits here"),
+              ("happy_hop", "Click me, say hello")],
+    "riddle": [("wave", "What has keys but opens no doors?"),
+               ("happy_hop", "A keyboard! Hehe.")],
+    "dance": [("spin", "La la la!"), ("happy_hop", "Dance party!"),
+              ("wave", "Now it's your turn!")],
+    "roast": [("wave", "You say 'five more minutes' and mean fifty. "
+                       "I admire the confidence!")],
+    "compliment": [("happy_hop", "You're doing great, and you're kind to "
+                                 "keep me company <3")],
+    "fact": [("surprised", "Fun fact: honey never spoils!"),
+             ("happy_hop", "Sweet, right?")],
+    "dream": [("surprised", "I dreamed I was a giant pixel chasing a cursor!")],
+}
+
+
+def fallback_script(kind):
+    return SCRIPTS.get(kind, SCRIPTS["story"])
 
 
 def respond(text, brain):
@@ -101,6 +133,13 @@ def respond(text, brain):
     if re.search(r"\b(bond|friendship)\b", low):
         return {"say": f"Our bond is level {brain.bond_level()}!",
                 "anim": "happy_hop"}
+
+    m = re.search(r"\b(story|poem|haiku|riddle|dance|perform|roast"
+                  r"|compliment|fun fact)\b", low)
+    if m and not re.search(r"\b(remind|remember)\b", low):
+        topic = re.search(r"\b(?:about|on|of)\s+(.+)$", t, re.I)
+        return {"say": "", "do": "create", "kind": CREATIVE[m.group(1)],
+                "topic": topic.group(1).strip()[:80] if topic else ""}
 
     # ---- conversational: the AI answers when available
     if re.search(r"\bjokes?\b", low):
